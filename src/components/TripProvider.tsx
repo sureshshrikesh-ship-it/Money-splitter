@@ -22,7 +22,6 @@ type TripState = {
 const TripContext = createContext<TripState | null>(null);
 
 export function TripProvider({ children }: { children: React.ReactNode }) {
-  const supabase = useMemo(() => createClient(), []);
   const [status, setStatus] = useState<Status>("loading");
   const [error, setError] = useState<string | null>(null);
   const [email, setEmail] = useState<string | null>(null);
@@ -32,6 +31,15 @@ export function TripProvider({ children }: { children: React.ReactNode }) {
   const [settlements, setSettlements] = useState<Settlement[]>([]);
 
   const reload = useCallback(async () => {
+    // Created lazily (in the browser only) so builds/prerenders never need the Supabase env vars.
+    let supabase: ReturnType<typeof createClient>;
+    try {
+      supabase = createClient();
+    } catch (e) {
+      setError((e as Error).message);
+      setStatus("error");
+      return;
+    }
     const { data: userData } = await supabase.auth.getUser();
     const user = userData.user;
     if (!user) {
@@ -70,7 +78,7 @@ export function TripProvider({ children }: { children: React.ReactNode }) {
     setSettlements(st.data as Settlement[]);
     setError(null);
     setStatus("ready");
-  }, [supabase]);
+  }, []);
 
   useEffect(() => {
     reload();
