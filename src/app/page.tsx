@@ -1,103 +1,223 @@
-import Image from "next/image";
+"use client";
+
+import Link from "next/link";
+import { useMemo, useState } from "react";
+import { TripGate, signOut } from "@/components/TripGate";
+import { useTrip } from "@/components/TripProvider";
+import { Avatar, firstName } from "@/components/Avatar";
+import { categoryIcon, fmt, netBalances, simplifyDebts } from "@/lib/money";
 
 export default function Home() {
   return (
-    <div className="font-sans grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20">
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="font-mono list-inside list-decimal text-sm/6 text-center sm:text-left">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] font-mono font-semibold px-1 py-0.5 rounded">
-              src/app/page.tsx
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
-
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
-        </div>
-      </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
-      </footer>
-    </div>
+    <TripGate>
+      <Dashboard />
+    </TripGate>
   );
+}
+
+function Dashboard() {
+  const { me, members, expenses, splits, settlements, memberById } = useTrip();
+  const [tab, setTab] = useState<"activity" | "balances">("activity");
+  const [menu, setMenu] = useState(false);
+
+  const net = useMemo(
+    () => netBalances(members.map((m) => m.id), expenses, splits, settlements),
+    [members, expenses, splits, settlements],
+  );
+  const transfers = useMemo(() => simplifyDebts(net), [net]);
+  const myNet = me ? net[me.id] ?? 0 : 0;
+  const total = expenses.reduce((a, e) => a + e.amount_cents, 0);
+  const myShare = me ? splits.filter((s) => s.member_id === me.id).reduce((a, s) => a + s.share_cents, 0) : 0;
+  const memberIndex = (id: string) => members.findIndex((m) => m.id === id);
+
+  // Merge expenses and settlements into one activity feed, grouped by day.
+  const feed = useMemo(() => {
+    type Item =
+      | { kind: "expense"; date: string; sort: string; id: string }
+      | { kind: "settlement"; date: string; sort: string; id: string };
+    const items: Item[] = [
+      ...expenses.map((e) => ({ kind: "expense" as const, date: e.spent_on, sort: e.spent_on + e.created_at, id: e.id })),
+      ...settlements.map((s) => ({ kind: "settlement" as const, date: s.created_at.slice(0, 10), sort: s.created_at.slice(0, 10) + s.created_at, id: s.id })),
+    ].sort((a, b) => (a.sort < b.sort ? 1 : -1));
+    const groups: { date: string; items: Item[] }[] = [];
+    for (const it of items) {
+      const g = groups[groups.length - 1];
+      if (g && g.date === it.date) g.items.push(it);
+      else groups.push({ date: it.date, items: [it] });
+    }
+    return groups;
+  }, [expenses, settlements]);
+
+  return (
+    <main className="pb-32">
+      <header className="sticky top-0 z-10 flex items-center justify-between bg-[#faf7f2]/90 px-4 pb-2 pt-4 backdrop-blur">
+        <div>
+          <p className="text-xs font-medium uppercase tracking-wide text-brand">Trip</p>
+          <h1 className="text-xl font-bold">Barcelona 🇪🇸</h1>
+        </div>
+        <div className="relative">
+          <button onClick={() => setMenu(!menu)} aria-label="Menu">
+            <Avatar member={me ?? undefined} index={me ? memberIndex(me.id) : 0} />
+          </button>
+          {menu && (
+            <div className="absolute right-0 mt-2 w-48 overflow-hidden rounded-xl border border-stone-200 bg-white shadow-lg">
+              <Link href="/members" className="block px-4 py-3 hover:bg-stone-50">👥 Trip members</Link>
+              <button onClick={signOut} className="block w-full px-4 py-3 text-left hover:bg-stone-50">↩️ Sign out</button>
+            </div>
+          )}
+        </div>
+      </header>
+
+      <section className="mx-4 mt-2 rounded-2xl bg-white p-5 shadow-sm ring-1 ring-stone-200">
+        <p className="text-sm text-stone-500">Overall, you</p>
+        {myNet === 0 ? (
+          <p className="text-2xl font-bold">are all settled up ✨</p>
+        ) : myNet > 0 ? (
+          <p className="text-2xl font-bold text-owed">are owed {fmt(myNet)}</p>
+        ) : (
+          <p className="text-2xl font-bold text-owe">owe {fmt(-myNet)}</p>
+        )}
+        <div className="mt-3 flex gap-4 text-sm text-stone-500">
+          <span>Trip total <b className="text-stone-800">{fmt(total)}</b></span>
+          <span>Your share <b className="text-stone-800">{fmt(myShare)}</b></span>
+        </div>
+        {transfers.length > 0 && (
+          <Link href="/settle" className="mt-4 block rounded-xl bg-stone-900 py-2.5 text-center text-sm font-semibold text-white">
+            Settle up
+          </Link>
+        )}
+      </section>
+
+      <div className="mx-4 mt-4 grid grid-cols-2 rounded-xl bg-stone-200/70 p-1 text-sm font-medium">
+        {(["activity", "balances"] as const).map((t) => (
+          <button
+            key={t}
+            onClick={() => setTab(t)}
+            className={`rounded-lg py-2 capitalize ${tab === t ? "bg-white shadow-sm" : "text-stone-600"}`}
+          >
+            {t === "activity" ? "Expenses" : "Balances"}
+          </button>
+        ))}
+      </div>
+
+      {tab === "balances" ? (
+        <section className="mx-4 mt-4 space-y-4">
+          <div className="rounded-2xl bg-white p-2 ring-1 ring-stone-200">
+            {members.map((m, i) => {
+              const v = net[m.id] ?? 0;
+              return (
+                <div key={m.id} className="flex items-center gap-3 px-2 py-2.5">
+                  <Avatar member={m} index={i} />
+                  <span className="flex-1 font-medium">{m.id === me?.id ? `${m.name} (you)` : m.name}</span>
+                  <span className={`text-sm font-semibold ${v > 0 ? "text-owed" : v < 0 ? "text-owe" : "text-stone-400"}`}>
+                    {v === 0 ? "settled" : v > 0 ? `gets back ${fmt(v)}` : `owes ${fmt(-v)}`}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+          <div>
+            <h2 className="mb-2 px-1 text-sm font-semibold text-stone-500">Who owes whom</h2>
+            {transfers.length === 0 ? (
+              <p className="rounded-2xl bg-white p-4 text-center text-stone-500 ring-1 ring-stone-200">Nobody owes anything 🎉</p>
+            ) : (
+              <div className="rounded-2xl bg-white p-2 ring-1 ring-stone-200">
+                {transfers.map((t) => (
+                  <div key={t.from + t.to} className="flex items-center gap-2 px-2 py-2.5">
+                    <Avatar member={memberById(t.from)} index={memberIndex(t.from)} size="sm" />
+                    <span className="flex-1 text-sm">
+                      <b>{firstName(memberById(t.from), me?.id)}</b> {t.from === me?.id ? "owe" : "owes"}{" "}
+                      <b>{firstName(memberById(t.to), me?.id)}</b>
+                    </span>
+                    <span className="font-semibold">{fmt(t.amount)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      ) : feed.length === 0 ? (
+        <div className="mx-4 mt-10 text-center text-stone-500">
+          <div className="text-5xl">🧾</div>
+          <p className="mt-3">No expenses yet.</p>
+          <Link href="/add" className="mt-1 inline-block font-semibold text-brand underline">Log the first one</Link>
+        </div>
+      ) : (
+        <section className="mt-4 space-y-4">
+          {feed.map((g) => (
+            <div key={g.date}>
+              <h2 className="px-5 pb-1 text-xs font-semibold uppercase tracking-wide text-stone-500">{dayLabel(g.date)}</h2>
+              <ul className="mx-4 divide-y divide-stone-100 rounded-2xl bg-white ring-1 ring-stone-200">
+                {g.items.map((it) => {
+                  if (it.kind === "settlement") {
+                    const s = settlements.find((x) => x.id === it.id)!;
+                    return (
+                      <li key={it.id} className="flex items-center gap-3 px-4 py-3">
+                        <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-xl">🤝</span>
+                        <span className="flex-1 text-sm">
+                          <b>{firstName(memberById(s.from_member), me?.id)}</b> paid{" "}
+                          <b>{firstName(memberById(s.to_member), me?.id)}</b>
+                        </span>
+                        <span className="font-semibold text-owed">{fmt(s.amount_cents)}</span>
+                      </li>
+                    );
+                  }
+                  const e = expenses.find((x) => x.id === it.id)!;
+                  const myPart = splits.find((s) => s.expense_id === e.id && s.member_id === me?.id)?.share_cents ?? 0;
+                  const iPaid = e.paid_by === me?.id;
+                  const lent = iPaid ? e.amount_cents - myPart : 0;
+                  return (
+                    <li key={it.id}>
+                      <Link href={`/expense/${e.id}`} className="flex items-center gap-3 px-4 py-3 active:bg-stone-50">
+                        <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-50 text-xl">{categoryIcon(e.category)}</span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium">{e.description}</span>
+                          <span className="block text-xs text-stone-500">
+                            {firstName(memberById(e.paid_by), me?.id)} paid {fmt(e.amount_cents, e.currency)}
+                            {e.split_type !== "equal" && <span className="ml-1 rounded bg-stone-100 px-1">{e.split_type === "percent" ? "%" : "exact"}</span>}
+                          </span>
+                        </span>
+                        <span className="text-right text-xs">
+                          {iPaid ? (
+                            lent > 0 ? (
+                              <><span className="block text-stone-500">you lent</span><b className="text-owed">{fmt(lent)}</b></>
+                            ) : (
+                              <span className="text-stone-400">just you</span>
+                            )
+                          ) : myPart > 0 ? (
+                            <><span className="block text-stone-500">you borrowed</span><b className="text-owe">{fmt(myPart)}</b></>
+                          ) : (
+                            <span className="text-stone-400">not involved</span>
+                          )}
+                        </span>
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
+        </section>
+      )}
+
+      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 mx-auto max-w-md px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        <Link
+          href="/add"
+          className="pointer-events-auto flex items-center justify-center gap-2 rounded-2xl bg-brand py-4 text-lg font-semibold text-white shadow-lg shadow-orange-900/20 active:bg-brand-dark"
+        >
+          <span className="text-2xl leading-none">+</span> Add expense
+        </Link>
+      </div>
+    </main>
+  );
+}
+
+function dayLabel(date: string) {
+  const today = new Date();
+  const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const y = new Date(today);
+  y.setDate(today.getDate() - 1);
+  if (date === iso(today)) return "Today";
+  if (date === iso(y)) return "Yesterday";
+  return new Date(date + "T12:00:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
 }
