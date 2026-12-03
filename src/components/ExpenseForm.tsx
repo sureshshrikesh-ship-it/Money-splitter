@@ -3,18 +3,18 @@
 import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import { useTrip } from "./TripProvider";
+import { useGroup } from "./GroupProvider";
 import { Avatar } from "./Avatar";
-import { CATEGORIES, fmt, guessCategory, splitEqual, splitPercent, toCents } from "@/lib/money";
+import { CATEGORIES, currencySymbol, guessCategory, splitEqual, splitPercent, toCents } from "@/lib/money";
 import type { Expense, ExpenseSplit, SplitType } from "@/lib/types";
 
 const QUICK = [
-  { label: "Tapas", cat: "food" },
+  { label: "Lunch", cat: "food" },
   { label: "Dinner", cat: "food" },
   { label: "Drinks", cat: "drinks" },
   { label: "Coffee", cat: "food" },
   { label: "Taxi", cat: "transport" },
-  { label: "Metro", cat: "transport" },
+  { label: "Fuel", cat: "transport" },
   { label: "Groceries", cat: "groceries" },
   { label: "Tickets", cat: "sights" },
 ];
@@ -30,7 +30,9 @@ function centsToInput(c: number) {
 
 export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; existingSplits?: ExpenseSplit[] }) {
   const router = useRouter();
-  const { me, members, reload } = useTrip();
+  const { me, members, reload, base, group, money } = useGroup();
+  const currency = group?.currency ?? "EUR";
+  const sym = currencySymbol(currency);
   const ids = useMemo(() => members.map((m) => m.id), [members]);
   const amountRef = useRef<HTMLInputElement>(null);
 
@@ -76,7 +78,7 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
       if (included.length === 0) return { shares: null, hint: "Pick at least one person", ok: false };
       const order = ids.filter((id) => included.includes(id));
       const shares = splitEqual(total, order);
-      return { shares, hint: `${fmt(Math.floor(total / order.length))} each`, ok: true };
+      return { shares, hint: `${money(Math.floor(total / order.length))} each`, ok: true };
     }
     if (splitType === "percent") {
       const p: Record<string, number> = {};
@@ -101,9 +103,9 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
       sum += c;
     }
     const left = total - sum;
-    if (left !== 0) return { shares: null, hint: left > 0 ? `${fmt(left)} left to assign` : `${fmt(-left)} too much`, ok: false };
+    if (left !== 0) return { shares: null, hint: left > 0 ? `${money(left)} left to assign` : `${money(-left)} too much`, ok: false };
     return { shares, hint: "Adds up ✓", ok: true };
-  }, [total, splitType, included, percents, exacts, ids]);
+  }, [total, splitType, included, percents, exacts, ids, money]);
 
   const canSave = !!total && total > 0 && description.trim().length > 0 && computed.ok && !busy;
 
@@ -124,11 +126,12 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
       share_cents: computed.shares![id] ?? 0,
       percent: splitType === "percent" ? parseFloat((percents[id] || "0").replace(",", ".")) : null,
     }));
-    const { error } = await createClient().rpc("save_expense", {
+    const { error } = await createClient().rpc("save_group_expense", {
+      p_group: group!.id,
       p_id: expense?.id ?? null,
       p_description: description.trim(),
       p_amount_cents: total,
-      p_currency: "EUR",
+      p_currency: currency,
       p_category: category,
       p_paid_by: paidBy,
       p_split_type: splitType,
@@ -149,7 +152,7 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
       setBusy(false);
       amountRef.current?.focus();
     } else {
-      router.push("/");
+      router.push(base);
     }
   }
 
@@ -164,7 +167,7 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
       return;
     }
     await reload();
-    router.push("/");
+    router.push(base);
   }
 
   const chip = (active: boolean) =>
@@ -179,7 +182,7 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
       className="pb-40"
     >
       <header className="flex items-center justify-between px-4 pt-4">
-        <button type="button" onClick={() => router.push("/")} className="py-2 pr-4 text-stone-600">
+        <button type="button" onClick={() => router.push(base)} className="py-2 pr-4 text-stone-600">
           ✕ Cancel
         </button>
         <h1 className="font-semibold">{expense ? "Edit expense" : "Add expense"}</h1>
@@ -188,7 +191,7 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
 
       {/* Amount */}
       <div className="mt-6 flex items-center justify-center gap-1 px-4">
-        <span className="text-4xl font-semibold text-stone-400">€</span>
+        <span className="text-4xl font-semibold text-stone-400">{sym}</span>
         <input
           ref={amountRef}
           autoFocus={!expense}
@@ -198,7 +201,7 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
           className="w-48 bg-transparent text-center text-5xl font-bold outline-none placeholder:text-stone-300"
-          aria-label="Amount in euros"
+          aria-label="Amount"
         />
       </div>
 
@@ -252,7 +255,7 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
             [
               ["equal", "Equally"],
               ["percent", "By %"],
-              ["exact", "Exact €"],
+              ["exact", `Exact ${sym}`],
             ] as const
           ).map(([v, l]) => (
             <button
@@ -275,7 +278,7 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
                 <span className="flex-1 font-medium">{m.id === me?.id ? "Me" : m.name}</span>
                 {splitType === "equal" && (
                   <>
-                    <span className="text-sm text-stone-500">{included.includes(m.id) && share != null ? fmt(share) : ""}</span>
+                    <span className="text-sm text-stone-500">{included.includes(m.id) && share != null ? money(share) : ""}</span>
                     <input
                       type="checkbox"
                       className="h-6 w-6 accent-[#d9480f]"
@@ -289,7 +292,7 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
                 )}
                 {splitType === "percent" && (
                   <>
-                    <span className="text-sm text-stone-500">{share != null ? fmt(share) : ""}</span>
+                    <span className="text-sm text-stone-500">{share != null ? money(share) : ""}</span>
                     <div className="flex items-center rounded-lg bg-stone-100 px-2">
                       <input
                         inputMode="decimal"
@@ -304,7 +307,7 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
                 )}
                 {splitType === "exact" && (
                   <div className="flex items-center rounded-lg bg-stone-100 px-2">
-                    <span className="text-stone-500">€</span>
+                    <span className="text-stone-500">{sym}</span>
                     <input
                       inputMode="decimal"
                       placeholder="0"
@@ -370,7 +373,7 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
             disabled={!canSave}
             className="flex-1 rounded-2xl bg-brand py-4 text-lg font-semibold text-white active:bg-brand-dark disabled:opacity-40"
           >
-            {busy ? "Saving…" : total ? `Save ${fmt(total)}` : "Save"}
+            {busy ? "Saving…" : total ? `Save ${money(total)}` : "Save"}
           </button>
         </div>
       </div>

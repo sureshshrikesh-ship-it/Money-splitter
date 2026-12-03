@@ -1,223 +1,187 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
-import { TripGate, signOut } from "@/components/TripGate";
-import { useTrip } from "@/components/TripProvider";
-import { Avatar, firstName } from "@/components/Avatar";
-import { categoryIcon, fmt, netBalances, simplifyDebts } from "@/lib/money";
+import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { createClient } from "@/lib/supabase/client";
+import { CURRENCIES } from "@/lib/money";
+import { Centered, Spinner, signOut } from "@/components/GroupGate";
+import type { Group } from "@/lib/types";
 
-export default function Home() {
-  return (
-    <TripGate>
-      <Dashboard />
-    </TripGate>
-  );
-}
+const GROUP_EMOJIS = ["✈️", "🏖️", "🏔️", "🏠", "🍕", "🎉", "🚗", "⚽"];
 
-function Dashboard() {
-  const { me, members, expenses, splits, settlements, memberById } = useTrip();
-  const [tab, setTab] = useState<"activity" | "balances">("activity");
-  const [menu, setMenu] = useState(false);
+type Row = Group & { member_count: number };
 
-  const net = useMemo(
-    () => netBalances(members.map((m) => m.id), expenses, splits, settlements),
-    [members, expenses, splits, settlements],
-  );
-  const transfers = useMemo(() => simplifyDebts(net), [net]);
-  const myNet = me ? net[me.id] ?? 0 : 0;
-  const total = expenses.reduce((a, e) => a + e.amount_cents, 0);
-  const myShare = me ? splits.filter((s) => s.member_id === me.id).reduce((a, s) => a + s.share_cents, 0) : 0;
-  const memberIndex = (id: string) => members.findIndex((m) => m.id === id);
+export default function GroupsHome() {
+  const router = useRouter();
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [error, setError] = useState<string | null>(null);
+  const [groups, setGroups] = useState<Row[]>([]);
+  const [userName, setUserName] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState("");
+  const [emoji, setEmoji] = useState(GROUP_EMOJIS[0]);
+  const [currency, setCurrency] = useState("EUR");
+  const [busy, setBusy] = useState(false);
 
-  // Merge expenses and settlements into one activity feed, grouped by day.
-  const feed = useMemo(() => {
-    type Item =
-      | { kind: "expense"; date: string; sort: string; id: string }
-      | { kind: "settlement"; date: string; sort: string; id: string };
-    const items: Item[] = [
-      ...expenses.map((e) => ({ kind: "expense" as const, date: e.spent_on, sort: e.spent_on + e.created_at, id: e.id })),
-      ...settlements.map((s) => ({ kind: "settlement" as const, date: s.created_at.slice(0, 10), sort: s.created_at.slice(0, 10) + s.created_at, id: s.id })),
-    ].sort((a, b) => (a.sort < b.sort ? 1 : -1));
-    const groups: { date: string; items: Item[] }[] = [];
-    for (const it of items) {
-      const g = groups[groups.length - 1];
-      if (g && g.date === it.date) g.items.push(it);
-      else groups.push({ date: it.date, items: [it] });
+  const load = useCallback(async () => {
+    let supabase: ReturnType<typeof createClient>;
+    try {
+      supabase = createClient();
+    } catch (e) {
+      setError((e as Error).message);
+      setState("error");
+      return;
     }
-    return groups;
-  }, [expenses, settlements]);
+    const { data: u } = await supabase.auth.getUser();
+    if (!u.user) {
+      window.location.href = "/login";
+      return;
+    }
+    setUserName((u.user.user_metadata?.name as string | undefined) ?? "");
+    const { data, error } = await supabase
+      .from("groups")
+      .select("*, members(count)")
+      .order("created_at", { ascending: false });
+    if (error) {
+      setError(error.message);
+      setState("error");
+      return;
+    }
+    const rows = (data as (Group & { members: { count: number }[] })[]).map((g) => ({
+      ...g,
+      member_count: g.members?.[0]?.count ?? 0,
+    }));
+    setGroups(rows);
+    setCreating(rows.length === 0);
+    setState("ready");
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  async function create(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    const { data, error } = await createClient().rpc("create_group", {
+      p_name: name.trim(),
+      p_emoji: emoji,
+      p_currency: currency,
+      p_display_name: userName,
+    });
+    if (error) {
+      setError(error.message);
+      setBusy(false);
+      return;
+    }
+    router.push(`/g/${data}/members`);
+  }
+
+  if (state === "loading") return <Spinner />;
+  if (state === "error")
+    return (
+      <Centered>
+        <div className="text-5xl">⚠️</div>
+        <h1 className="mt-4 text-xl font-bold">Something went wrong</h1>
+        <p className="mt-2 break-words text-stone-600">{error}</p>
+        <button onClick={() => load()} className="mt-6 w-full rounded-xl bg-brand py-3 font-semibold text-white">
+          Try again
+        </button>
+      </Centered>
+    );
 
   return (
-    <main className="pb-32">
-      <header className="sticky top-0 z-10 flex items-center justify-between bg-[#faf7f2]/90 px-4 pb-2 pt-4 backdrop-blur">
+    <main className="px-4 pb-16 pt-4">
+      <header className="flex items-center justify-between">
         <div>
-          <p className="text-xs font-medium uppercase tracking-wide text-brand">Trip</p>
-          <h1 className="text-xl font-bold">Barcelona 🇪🇸</h1>
+          <p className="text-xs font-medium uppercase tracking-wide text-brand">Splitter</p>
+          <h1 className="text-xl font-bold">Your groups</h1>
         </div>
-        <div className="relative">
-          <button onClick={() => setMenu(!menu)} aria-label="Menu">
-            <Avatar member={me ?? undefined} index={me ? memberIndex(me.id) : 0} />
-          </button>
-          {menu && (
-            <div className="absolute right-0 mt-2 w-48 overflow-hidden rounded-xl border border-stone-200 bg-white shadow-lg">
-              <Link href="/members" className="block px-4 py-3 hover:bg-stone-50">👥 Trip members</Link>
-              <button onClick={signOut} className="block w-full px-4 py-3 text-left hover:bg-stone-50">↩️ Sign out</button>
-            </div>
-          )}
-        </div>
+        <button onClick={signOut} className="py-2 pl-4 text-sm text-stone-500">
+          Sign out
+        </button>
       </header>
 
-      <section className="mx-4 mt-2 rounded-2xl bg-white p-5 shadow-sm ring-1 ring-stone-200">
-        <p className="text-sm text-stone-500">Overall, you</p>
-        {myNet === 0 ? (
-          <p className="text-2xl font-bold">are all settled up ✨</p>
-        ) : myNet > 0 ? (
-          <p className="text-2xl font-bold text-owed">are owed {fmt(myNet)}</p>
-        ) : (
-          <p className="text-2xl font-bold text-owe">owe {fmt(-myNet)}</p>
-        )}
-        <div className="mt-3 flex gap-4 text-sm text-stone-500">
-          <span>Trip total <b className="text-stone-800">{fmt(total)}</b></span>
-          <span>Your share <b className="text-stone-800">{fmt(myShare)}</b></span>
-        </div>
-        {transfers.length > 0 && (
-          <Link href="/settle" className="mt-4 block rounded-xl bg-stone-900 py-2.5 text-center text-sm font-semibold text-white">
-            Settle up
-          </Link>
-        )}
-      </section>
-
-      <div className="mx-4 mt-4 grid grid-cols-2 rounded-xl bg-stone-200/70 p-1 text-sm font-medium">
-        {(["activity", "balances"] as const).map((t) => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            className={`rounded-lg py-2 capitalize ${tab === t ? "bg-white shadow-sm" : "text-stone-600"}`}
-          >
-            {t === "activity" ? "Expenses" : "Balances"}
-          </button>
-        ))}
-      </div>
-
-      {tab === "balances" ? (
-        <section className="mx-4 mt-4 space-y-4">
-          <div className="rounded-2xl bg-white p-2 ring-1 ring-stone-200">
-            {members.map((m, i) => {
-              const v = net[m.id] ?? 0;
-              return (
-                <div key={m.id} className="flex items-center gap-3 px-2 py-2.5">
-                  <Avatar member={m} index={i} />
-                  <span className="flex-1 font-medium">{m.id === me?.id ? `${m.name} (you)` : m.name}</span>
-                  <span className={`text-sm font-semibold ${v > 0 ? "text-owed" : v < 0 ? "text-owe" : "text-stone-400"}`}>
-                    {v === 0 ? "settled" : v > 0 ? `gets back ${fmt(v)}` : `owes ${fmt(-v)}`}
+      {groups.length > 0 && (
+        <ul className="mt-6 space-y-2">
+          {groups.map((g) => (
+            <li key={g.id}>
+              <Link
+                href={`/g/${g.id}`}
+                className="flex items-center gap-3 rounded-2xl bg-white p-4 ring-1 ring-stone-200 active:bg-stone-50"
+              >
+                <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-orange-50 text-2xl">{g.emoji}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-semibold">{g.name}</span>
+                  <span className="block text-xs text-stone-500">
+                    {g.member_count} {g.member_count === 1 ? "person" : "people"} · {g.currency}
                   </span>
-                </div>
-              );
-            })}
-          </div>
-          <div>
-            <h2 className="mb-2 px-1 text-sm font-semibold text-stone-500">Who owes whom</h2>
-            {transfers.length === 0 ? (
-              <p className="rounded-2xl bg-white p-4 text-center text-stone-500 ring-1 ring-stone-200">Nobody owes anything 🎉</p>
-            ) : (
-              <div className="rounded-2xl bg-white p-2 ring-1 ring-stone-200">
-                {transfers.map((t) => (
-                  <div key={t.from + t.to} className="flex items-center gap-2 px-2 py-2.5">
-                    <Avatar member={memberById(t.from)} index={memberIndex(t.from)} size="sm" />
-                    <span className="flex-1 text-sm">
-                      <b>{firstName(memberById(t.from), me?.id)}</b> {t.from === me?.id ? "owe" : "owes"}{" "}
-                      <b>{firstName(memberById(t.to), me?.id)}</b>
-                    </span>
-                    <span className="font-semibold">{fmt(t.amount)}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-      ) : feed.length === 0 ? (
-        <div className="mx-4 mt-10 text-center text-stone-500">
-          <div className="text-5xl">🧾</div>
-          <p className="mt-3">No expenses yet.</p>
-          <Link href="/add" className="mt-1 inline-block font-semibold text-brand underline">Log the first one</Link>
-        </div>
-      ) : (
-        <section className="mt-4 space-y-4">
-          {feed.map((g) => (
-            <div key={g.date}>
-              <h2 className="px-5 pb-1 text-xs font-semibold uppercase tracking-wide text-stone-500">{dayLabel(g.date)}</h2>
-              <ul className="mx-4 divide-y divide-stone-100 rounded-2xl bg-white ring-1 ring-stone-200">
-                {g.items.map((it) => {
-                  if (it.kind === "settlement") {
-                    const s = settlements.find((x) => x.id === it.id)!;
-                    return (
-                      <li key={it.id} className="flex items-center gap-3 px-4 py-3">
-                        <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-xl">🤝</span>
-                        <span className="flex-1 text-sm">
-                          <b>{firstName(memberById(s.from_member), me?.id)}</b> paid{" "}
-                          <b>{firstName(memberById(s.to_member), me?.id)}</b>
-                        </span>
-                        <span className="font-semibold text-owed">{fmt(s.amount_cents)}</span>
-                      </li>
-                    );
-                  }
-                  const e = expenses.find((x) => x.id === it.id)!;
-                  const myPart = splits.find((s) => s.expense_id === e.id && s.member_id === me?.id)?.share_cents ?? 0;
-                  const iPaid = e.paid_by === me?.id;
-                  const lent = iPaid ? e.amount_cents - myPart : 0;
-                  return (
-                    <li key={it.id}>
-                      <Link href={`/expense/${e.id}`} className="flex items-center gap-3 px-4 py-3 active:bg-stone-50">
-                        <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-50 text-xl">{categoryIcon(e.category)}</span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate font-medium">{e.description}</span>
-                          <span className="block text-xs text-stone-500">
-                            {firstName(memberById(e.paid_by), me?.id)} paid {fmt(e.amount_cents, e.currency)}
-                            {e.split_type !== "equal" && <span className="ml-1 rounded bg-stone-100 px-1">{e.split_type === "percent" ? "%" : "exact"}</span>}
-                          </span>
-                        </span>
-                        <span className="text-right text-xs">
-                          {iPaid ? (
-                            lent > 0 ? (
-                              <><span className="block text-stone-500">you lent</span><b className="text-owed">{fmt(lent)}</b></>
-                            ) : (
-                              <span className="text-stone-400">just you</span>
-                            )
-                          ) : myPart > 0 ? (
-                            <><span className="block text-stone-500">you borrowed</span><b className="text-owe">{fmt(myPart)}</b></>
-                          ) : (
-                            <span className="text-stone-400">not involved</span>
-                          )}
-                        </span>
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
+                </span>
+                <span className="text-stone-400">›</span>
+              </Link>
+            </li>
           ))}
-        </section>
+        </ul>
       )}
 
-      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 mx-auto max-w-md px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-        <Link
-          href="/add"
-          className="pointer-events-auto flex items-center justify-center gap-2 rounded-2xl bg-brand py-4 text-lg font-semibold text-white shadow-lg shadow-orange-900/20 active:bg-brand-dark"
+      {creating ? (
+        <form onSubmit={create} className="mt-6 space-y-4 rounded-2xl bg-white p-4 ring-1 ring-stone-200">
+          <h2 className="font-semibold">{groups.length === 0 ? "Create your first group" : "New group"}</h2>
+          <input
+            required
+            autoFocus
+            maxLength={60}
+            placeholder="e.g. Lisbon weekend, Flat 4B, Ski trip"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="w-full rounded-lg bg-stone-100 px-3 py-2.5 outline-none"
+            aria-label="Group name"
+          />
+          <div className="flex flex-wrap gap-1.5">
+            {GROUP_EMOJIS.map((em) => (
+              <button
+                type="button"
+                key={em}
+                onClick={() => setEmoji(em)}
+                className={`h-10 w-10 rounded-lg text-xl ${emoji === em ? "bg-orange-100 ring-2 ring-brand" : "bg-stone-100"}`}
+              >
+                {em}
+              </button>
+            ))}
+          </div>
+          <label className="flex items-center justify-between">
+            <span className="text-stone-600">Currency</span>
+            <select value={currency} onChange={(e) => setCurrency(e.target.value)} className="rounded-lg bg-stone-100 px-2 py-1.5">
+              {CURRENCIES.map((c) => (
+                <option key={c}>{c}</option>
+              ))}
+            </select>
+          </label>
+          {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+          <div className="flex gap-2">
+            {groups.length > 0 && (
+              <button type="button" onClick={() => setCreating(false)} className="rounded-xl px-4 py-3 text-stone-600 ring-1 ring-stone-300">
+                Cancel
+              </button>
+            )}
+            <button disabled={busy || !name.trim()} className="flex-1 rounded-xl bg-brand py-3 font-semibold text-white disabled:opacity-50">
+              {busy ? "Creating…" : "Create group"}
+            </button>
+          </div>
+          <p className="text-xs text-stone-500">Next you&apos;ll get a link to invite your friends.</p>
+        </form>
+      ) : (
+        <button
+          onClick={() => setCreating(true)}
+          className="mt-4 w-full rounded-2xl border-2 border-dashed border-stone-300 py-4 font-semibold text-stone-600"
         >
-          <span className="text-2xl leading-none">+</span> Add expense
-        </Link>
-      </div>
+          + New group
+        </button>
+      )}
+
+      <p className="mt-6 px-1 text-center text-xs text-stone-500">Got an invite link from a friend? Just open it to join their group.</p>
     </main>
   );
-}
-
-function dayLabel(date: string) {
-  const today = new Date();
-  const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  const y = new Date(today);
-  y.setDate(today.getDate() - 1);
-  if (date === iso(today)) return "Today";
-  if (date === iso(y)) return "Yesterday";
-  return new Date(date + "T12:00:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
 }
