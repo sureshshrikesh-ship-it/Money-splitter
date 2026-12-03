@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { safeNext } from "@/lib/next";
 
 export default function LoginPage() {
   const [mode, setMode] = useState<"signin" | "signup">("signin");
@@ -10,6 +11,15 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "error" | "info"; text: string } | null>(null);
+  const [next, setNext] = useState("/");
+
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    setNext(safeNext(q.get("next")));
+    if (q.get("mode") === "signup") setMode("signup");
+    if (q.get("error") === "link") setMsg({ kind: "error", text: "That sign-in link didn't work. Try signing in again." });
+  }, []);
+  const invited = next.startsWith("/join/");
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -23,12 +33,12 @@ export default function LoginPage() {
         setBusy(false);
         return;
       }
-      window.location.href = "/";
+      window.location.href = next;
     } else {
       const { data, error } = await supabase.auth.signUp({
         email: email.trim(),
         password,
-        options: { data: { name: name.trim() }, emailRedirectTo: `${window.location.origin}/auth/callback` },
+        options: { data: { name: name.trim() }, emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}` },
       });
       if (error) {
         setMsg({ kind: "error", text: error.message });
@@ -36,9 +46,9 @@ export default function LoginPage() {
         return;
       }
       if (data.session) {
-        window.location.href = "/";
+        window.location.href = next;
       } else {
-        setMsg({ kind: "info", text: "Check your email to confirm your account, then sign in." });
+        setMsg({ kind: "info", text: "Check your email and tap the link to confirm your account. It brings you straight back here." });
         setMode("signin");
         setBusy(false);
       }
@@ -51,8 +61,10 @@ export default function LoginPage() {
         <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-brand text-2xl font-bold text-white">
           €÷
         </div>
-        <h1 className="mt-4 text-2xl font-bold">Barcelona Splitter</h1>
-        <p className="mt-1 text-stone-500">Log it in seconds. Settle up at the end.</p>
+        <h1 className="mt-4 text-2xl font-bold">Splitter</h1>
+        <p className="mt-1 text-stone-500">
+          {invited ? "Sign in or create an account to join the group." : "Split costs with friends. Settle up at the end."}
+        </p>
       </div>
 
       <form onSubmit={submit} className="mt-8 space-y-3">

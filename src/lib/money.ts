@@ -110,3 +110,14 @@ export function guessCategory(description: string): string | null {
 export function categoryIcon(id: string): string {
   return CATEGORIES.find((c) => c.id === id)?.icon ?? "💶";
 }
+
+/** "€", "£", "$", "₹"… for a currency code. */
+export function currencySymbol(currency: string): string {
+  try {
+    return new Intl.NumberFormat("en-IE", { style: "currency", currency }).formatToParts(0).find((p) => p.type === "currency")?.value ?? currency;
+  } catch {
+    return currency;
+  }
+}
+
+export const CURRENCIES = ["EUR", "GBP", "USD", "INR", "CHF", "AUD", "CAD", "JPY", "AED", "SGD", "THB"];
