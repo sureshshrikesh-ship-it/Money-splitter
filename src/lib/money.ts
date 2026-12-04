@@ -2,7 +2,7 @@ import type { Expense, ExpenseSplit, Settlement } from "./types";
 
 /** Parse "12", "12.5", "12,50", "€ 1.234,56" into cents. Returns null if invalid. */
 export function toCents(input: string): number | null {
-  let s = input.replace(/[€\s]/g, "");
+  let s = input.replace(/[\p{Sc}\s]/gu, "");
   if (!s) return null;
   // If both separators exist, the last one is the decimal separator.
   const lastComma = s.lastIndexOf(",");

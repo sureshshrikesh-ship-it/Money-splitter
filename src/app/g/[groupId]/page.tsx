@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 import { signOut } from "@/components/GroupGate";
 import { useGroup } from "@/components/GroupProvider";
 import { Avatar, firstName } from "@/components/Avatar";
-import { categoryIcon, netBalances, simplifyDebts } from "@/lib/money";
+import { categoryIcon, fmt, netBalances, simplifyDebts } from "@/lib/money";
 
 export default function Dashboard() {
   const { me, members, expenses, splits, settlements, memberById, group, base, money } = useGroup();
@@ -182,7 +182,14 @@ export default function Dashboard() {
                         <span className="min-w-0 flex-1">
                           <span className="block truncate font-medium">{e.description}</span>
                           <span className="block text-xs text-stone-500">
-                            {firstName(memberById(e.paid_by), me?.id)} paid {money(e.amount_cents)}
+                            {firstName(memberById(e.paid_by), me?.id)} paid{" "}
+                            {e.orig_currency && e.orig_amount_cents ? (
+                              <>
+                                {fmt(e.orig_amount_cents, e.orig_currency)} <span className="text-stone-400">≈ {money(e.amount_cents)}</span>
+                              </>
+                            ) : (
+                              money(e.amount_cents)
+                            )}
                             {e.split_type !== "equal" && <span className="ml-1 rounded bg-stone-100 px-1">{e.split_type === "percent" ? "%" : "exact"}</span>}
                           </span>
                         </span>

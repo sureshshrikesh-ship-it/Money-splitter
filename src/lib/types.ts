@@ -28,6 +28,12 @@ export type Expense = {
   spent_on: string;
   created_by: string | null;
   created_at: string;
+  /** Set when the expense was entered in another currency and converted. */
+  orig_amount_cents?: number | null;
+  orig_currency?: string | null;
+  fx_rate?: number | null;
+  fx_date?: string | null;
+  fx_source?: string | null;
 };
 export type ExpenseSplit = { group_id: string; expense_id: string; member_id: string; share_cents: number; percent: number | null };
 export type Settlement = {
