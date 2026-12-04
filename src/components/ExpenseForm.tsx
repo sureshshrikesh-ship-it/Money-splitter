@@ -1,11 +1,12 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { useGroup } from "./GroupProvider";
 import { Avatar } from "./Avatar";
-import { CATEGORIES, currencySymbol, guessCategory, splitEqual, splitPercent, toCents } from "@/lib/money";
+import { CATEGORIES, CURRENCIES, currencySymbol, fmt, guessCategory, splitEqual, splitPercent, toCents } from "@/lib/money";
+import { convertCents, fetchRate, parseRate, rateToInput, type FxQuote } from "@/lib/fx";
 import type { Expense, ExpenseSplit, SplitType } from "@/lib/types";
 
 const QUICK = [
@@ -28,6 +29,28 @@ function centsToInput(c: number) {
   return (c / 100).toFixed(2).replace(/\.00$/, "");
 }
 
+const payKey = (groupId: string) => `splitter:pay-currency:${groupId}`;
+function rememberedPayCurrency(groupId: string | undefined): string | null {
+  if (!groupId) return null;
+  try {
+    return window.localStorage.getItem(payKey(groupId));
+  } catch {
+    return null;
+  }
+}
+function rememberPayCurrency(groupId: string, cur: string) {
+  try {
+    window.localStorage.setItem(payKey(groupId), cur);
+  } catch {
+    /* ignore */
+  }
+}
+
+function shortDate(iso: string) {
+  const d = new Date(`${iso}T12:00:00`);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
 export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; existingSplits?: ExpenseSplit[] }) {
   const router = useRouter();
   const { me, members, reload, base, group, money } = useGroup();
@@ -36,7 +59,21 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
   const ids = useMemo(() => members.map((m) => m.id), [members]);
   const amountRef = useRef<HTMLInputElement>(null);
 
-  const [amount, setAmount] = useState(expense ? centsToInput(expense.amount_cents) : "");
+  const savedFx = expense?.orig_currency && expense.orig_amount_cents && expense.fx_rate ? expense : null;
+  const [amount, setAmount] = useState(
+    savedFx ? centsToInput(savedFx.orig_amount_cents!) : expense ? centsToInput(expense.amount_cents) : "",
+  );
+  // The currency the money was actually paid in; converted into the group currency on save.
+  const [payCurrency, setPayCurrency] = useState<string>(() => savedFx?.orig_currency ?? currency);
+  const [rateInput, setRateInput] = useState(savedFx ? rateToInput(Number(savedFx.fx_rate)) : "");
+  const [quote, setQuote] = useState<FxQuote | null>(
+    savedFx ? { rate: Number(savedFx.fx_rate), date: savedFx.fx_date ?? "", source: (savedFx.fx_source as FxQuote["source"]) ?? "ECB via Frankfurter" } : null,
+  );
+  const [rateEdited, setRateEdited] = useState(false);
+  const [rateState, setRateState] = useState<"idle" | "loading" | "error">("idle");
+  const [rateNonce, setRateNonce] = useState(0);
+  const skipFirstFetch = useRef(!!savedFx);
+  const foreign = payCurrency !== currency;
   const [description, setDescription] = useState(expense?.description ?? "");
   const [category, setCategory] = useState(expense?.category ?? "other");
   const [categoryTouched, setCategoryTouched] = useState(!!expense);
@@ -69,7 +106,43 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const total = toCents(amount);
+  // New expenses start in the currency this person last paid in for this group.
+  useEffect(() => {
+    if (expense || !group) return;
+    const last = rememberedPayCurrency(group.id);
+    if (last && last !== payCurrency) setPayCurrency(last);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [group?.id]);
+
+  // Fetch a live rate whenever the paid-in currency changes (or on refresh).
+  useEffect(() => {
+    if (!foreign) {
+      setRateState("idle");
+      return;
+    }
+    if (skipFirstFetch.current) {
+      skipFirstFetch.current = false;
+      return;
+    }
+    const ctrl = new AbortController();
+    setRateState("loading");
+    fetchRate(payCurrency, currency, ctrl.signal)
+      .then((q) => {
+        setQuote(q);
+        setRateInput(rateToInput(q.rate));
+        setRateEdited(false);
+        setRateState("idle");
+      })
+      .catch((e) => {
+        if ((e as Error).name === "AbortError") return;
+        setRateState("error");
+      });
+    return () => ctrl.abort();
+  }, [payCurrency, currency, foreign, rateNonce]);
+
+  const rate = foreign ? parseRate(rateInput) : 1;
+  const enteredCents = toCents(amount);
+  const total = enteredCents && enteredCents > 0 ? (foreign ? (rate ? convertCents(enteredCents, rate) : null) : enteredCents) : enteredCents;
 
   // Compute the per-person shares and whether they are valid.
   const computed = useMemo(() => {
@@ -126,6 +199,16 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
       share_cents: computed.shares![id] ?? 0,
       percent: splitType === "percent" ? parseFloat((percents[id] || "0").replace(",", ".")) : null,
     }));
+    const fx =
+      foreign && rate && enteredCents
+        ? {
+            amount_cents: enteredCents,
+            currency: payCurrency,
+            rate,
+            date: rateEdited || !quote ? todayISO() : quote.date,
+            source: rateEdited || !quote ? "manual" : quote.source,
+          }
+        : null;
     const { error } = await createClient().rpc("save_group_expense", {
       p_group: group!.id,
       p_id: expense?.id ?? null,
@@ -137,12 +220,14 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
       p_split_type: splitType,
       p_spent_on: spentOn,
       p_splits: splits,
+      p_fx: fx,
     });
     if (error) {
       setError(error.message);
       setBusy(false);
       return;
     }
+    rememberPayCurrency(group!.id, payCurrency);
     await reload();
     if (addAnother) {
       setAmount("");
@@ -191,7 +276,7 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
 
       {/* Amount */}
       <div className="mt-6 flex items-center justify-center gap-1 px-4">
-        <span className="text-4xl font-semibold text-stone-400">{sym}</span>
+        <span className="text-4xl font-semibold text-stone-400">{currencySymbol(payCurrency)}</span>
         <input
           ref={amountRef}
           autoFocus={!expense}
@@ -203,6 +288,71 @@ export function ExpenseForm({ expense, existingSplits }: { expense?: Expense; ex
           className="w-48 bg-transparent text-center text-5xl font-bold outline-none placeholder:text-stone-300"
           aria-label="Amount"
         />
+      </div>
+
+      {/* Paid in currency + live conversion */}
+      <div className="mt-2 flex flex-col items-center gap-2 px-4">
+        <label className="flex items-center gap-2 text-sm text-stone-600">
+          Paid in
+          <select
+            value={payCurrency}
+            onChange={(e) => {
+              setPayCurrency(e.target.value);
+              setRateEdited(false);
+            }}
+            className="rounded-full bg-white px-3 py-1 font-semibold text-stone-900 ring-1 ring-stone-200 outline-none"
+            aria-label="Currency paid in"
+          >
+            {[...new Set([currency, ...CURRENCIES])].map((c) => (
+              <option key={c} value={c}>
+                {currencySymbol(c) !== c ? `${currencySymbol(c)} ${c}` : c}
+                {c === currency ? " (group)" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        {foreign && (
+          <div className="w-full rounded-2xl bg-white px-3 py-2.5 text-sm ring-1 ring-stone-200">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-stone-500">In {currency}</span>
+              <span className="text-lg font-semibold">
+                {rateState === "loading" && !rate ? "…" : total && total > 0 ? money(total) : money(0)}
+              </span>
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-1 text-stone-500">
+              <span>1 {payCurrency} =</span>
+              <input
+                inputMode="decimal"
+                value={rateInput}
+                onChange={(e) => {
+                  setRateInput(e.target.value);
+                  setRateEdited(true);
+                }}
+                placeholder={rateState === "loading" ? "…" : "rate"}
+                className="w-20 rounded-md bg-stone-100 px-1.5 py-0.5 text-right text-stone-900 outline-none"
+                aria-label={`${currency} per ${payCurrency}`}
+              />
+              <span>{currency}</span>
+              <button
+                type="button"
+                onClick={() => setRateNonce((n) => n + 1)}
+                className="ml-auto rounded-full px-2 py-0.5 text-brand ring-1 ring-orange-200"
+                disabled={rateState === "loading"}
+              >
+                {rateState === "loading" ? "Getting rate…" : "↻ Live rate"}
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-stone-400">
+              {rateState === "error"
+                ? "Couldn't get a live rate. Check your connection or type the rate yourself."
+                : rateEdited
+                  ? "Using your own rate."
+                  : quote
+                    ? `${quote.source === "open.er-api.com" ? "open.er-api.com" : "ECB rate"}, ${shortDate(quote.date)}${enteredCents ? ` · ${fmt(enteredCents, payCurrency)} paid` : ""}`
+                    : ""}
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Description */}

@@ -49,3 +49,8 @@ test("guessCategory", () => {
   assert.equal(guessCategory("Tapas at El Xampanyet"), "food");
   assert.equal(guessCategory("Sagrada Familia tickets"), "sights");
 });
+
+test("toCents ignores any currency symbol", () => {
+  assert.equal(toCents("£20"), 2000);
+  assert.equal(toCents("$ 4.99"), 499);
+});
